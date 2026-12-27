@@ -1,5 +1,7 @@
 import os
+import sys
 import time
+from pathlib import Path
 from typing import Literal, Optional, TypedDict
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -7,6 +9,12 @@ from dotenv import load_dotenv
 from langgraph.graph import StateGraph, END
 from groq import Groq
 from google import genai
+
+# Amankan import path untuk lingkungan Serverless Vercel
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+
 from api.utils.db import log_workflow
 
 load_dotenv()
