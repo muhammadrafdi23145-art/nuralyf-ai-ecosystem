@@ -14,7 +14,7 @@ load_dotenv()
 app = FastAPI(
     title="Nuralyf Gateway",
     description="01 | Smart Router, Semantic Cache (Upstash Redis) & Security Gate",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 # --- Konfigurasi Model ---
@@ -22,21 +22,24 @@ GROQ_MODEL = "openai/gpt-oss-120b"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
-# --- API Key Pool (Rotasi Otomatis jika 429 / Quota Habis) ---
-def _load_keys(plural_env: str, single_env: str) -> list[str]:
+# --- API Key Pool (3 Gemini & 3 Groq, dipisah koma tanpa spasi) ---
+def _load_keys(plural_env: str, single_env: str, limit: int = 3) -> list[str]:
     raw = os.getenv(plural_env, "")
     keys = [k.strip() for k in raw.split(",") if k.strip()]
     single = os.getenv(single_env, "").strip()
     if single and single not in keys:
         keys.append(single)
-    return keys
+    return keys[:limit]
 
 
-GROQ_KEYS = _load_keys("GROQ_API_KEYS", "GROQ_API_KEY")
-GEMINI_KEYS = _load_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+GROQ_KEYS = _load_keys("GROQ_API_KEYS", "GROQ_API_KEY", limit=3)
+GEMINI_KEYS = _load_keys("GEMINI_API_KEYS", "GEMINI_API_KEY", limit=3)
 
 groq_clients = [Groq(api_key=k) for k in GROQ_KEYS]
 gemini_clients = [genai.Client(api_key=k) for k in GEMINI_KEYS]
+
+_groq_cursor = 0
+_gemini_cursor = 0
 
 
 def _is_quota_error(exc: Exception) -> bool:
@@ -45,32 +48,46 @@ def _is_quota_error(exc: Exception) -> bool:
 
 
 def run_with_groq_pool(fn):
+    global _groq_cursor
     if not groq_clients:
-        raise RuntimeError("Tidak ada GROQ_API_KEY / GROQ_API_KEYS yang aktif.")
+        raise RuntimeError("Tidak ada GROQ_API_KEYS / GROQ_API_KEY yang aktif.")
+    total = len(groq_clients)
+    start_idx = _groq_cursor % total
     last_err = None
-    for idx, client in enumerate(groq_clients):
+    for offset in range(total):
+        idx = (start_idx + offset) % total
+        client = groq_clients[idx]
         try:
-            return fn(client)
+            result = fn(client)
+            _groq_cursor = (idx + 1) % total
+            return result
         except Exception as exc:
             last_err = exc
-            if _is_quota_error(exc) and idx < len(groq_clients) - 1:
-                print(f"[Groq Pool] Key #{idx + 1} limit, mencoba key berikutnya...")
+            if _is_quota_error(exc) and offset < total - 1:
+                print(f"[Groq Pool] Key #{idx + 1}/{total} limit, rotasi ke key berikutnya...")
                 continue
             raise
     raise last_err
 
 
 def run_with_gemini_pool(fn):
+    global _gemini_cursor
     if not gemini_clients:
-        raise RuntimeError("Tidak ada GEMINI_API_KEY / GEMINI_API_KEYS yang aktif.")
+        raise RuntimeError("Tidak ada GEMINI_API_KEYS / GEMINI_API_KEY yang aktif.")
+    total = len(gemini_clients)
+    start_idx = _gemini_cursor % total
     last_err = None
-    for idx, client in enumerate(gemini_clients):
+    for offset in range(total):
+        idx = (start_idx + offset) % total
+        client = gemini_clients[idx]
         try:
-            return fn(client)
+            result = fn(client)
+            _gemini_cursor = (idx + 1) % total
+            return result
         except Exception as exc:
             last_err = exc
-            if _is_quota_error(exc) and idx < len(gemini_clients) - 1:
-                print(f"[Gemini Pool] Key #{idx + 1} limit, mencoba key berikutnya...")
+            if _is_quota_error(exc) and offset < total - 1:
+                print(f"[Gemini Pool] Key #{idx + 1}/{total} limit, rotasi ke key berikutnya...")
                 continue
             raise
     raise last_err
@@ -187,7 +204,7 @@ async def route_prompt(
                 latency_ms=round(elapsed, 2),
             )
 
-    # 4. Dynamic LLM Router dengan Key Pool & Auto-Fallback antar Provider
+    # 4. Dynamic LLM Router dengan Round-Robin Key Pool & Auto-Fallback antar Provider
     answer = ""
     provider_used = ""
     model_used = ""
