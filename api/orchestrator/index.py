@@ -60,8 +60,9 @@ def embed_text(text: str) -> list[float]:
     if gemini_client is None:
         raise RuntimeError("GEMINI_API_KEY diperlukan untuk embedding RAG.")
     res = gemini_client.models.embed_content(
-        model="text-embedding-004",
+        model="gemini-embedding-001",
         contents=text,
+        config={"output_dimensionality": 768},
     )
     return list(res.embeddings[0].values)
 
