@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
-type Mode = "orchestrator" | "gateway" | "rag" | "sql" | "eda" | "web";
+type Mode = "orchestrator" | "gateway" | "rag" | "sql" | "eda" | "web" | "ops";
 
 export default function NuralyfStudio() {
   const [mode, setMode] = useState<Mode>("orchestrator");
@@ -18,6 +18,58 @@ export default function NuralyfStudio() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
 
+  // State khusus Ops Engine
+  const [opsData, setOpsData] = useState<{ summary: any; logs: any[] } | null>(null);
+  const [evalInput, setEvalInput] = useState("");
+  const [evalOutput, setEvalOutput] = useState("");
+  const [evalResult, setEvalResult] = useState<any>(null);
+
+  async function fetchOpsLogs() {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/ops/logs?limit=15");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Gagal memuat log telemetri");
+      setOpsData(data);
+    } catch (err: any) {
+      setError(err.message || "Gagal mengambil data Ops Engine");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (mode === "ops") {
+      fetchOpsLogs();
+    }
+  }, [mode]);
+
+  async function handleEvaluate() {
+    if (!evalInput.trim() || !evalOutput.trim()) return;
+    setLoading(true);
+    setError(null);
+    setEvalResult(null);
+    try {
+      const res = await fetch("/api/ops/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          input_text: evalInput,
+          output_text: evalOutput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Gagal menjalankan LLM-as-a-Judge");
+      setEvalResult(data);
+      fetchOpsLogs();
+    } catch (err: any) {
+      setError(err.message || "Gagal evaluasi jawaban");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleRun() {
     if (!input.trim()) return;
     setLoading(true);
@@ -29,8 +81,8 @@ export default function NuralyfStudio() {
       let body: any = { task: input };
 
       if (mode === "gateway") {
-        url = "/api/gateway/chat";
-        body = { prompt: input, tier: gatewayTier };
+        url = "/api/gateway/route";
+        body = { prompt: input, task_type: gatewayTier };
       } else if (mode === "rag") {
         url = "/api/orchestrator/rag/query";
         body = { question: input, top_k: 3 };
@@ -87,24 +139,25 @@ export default function NuralyfStudio() {
   const tabs: { id: Mode; label: string }[] = [
     { id: "orchestrator", label: "03 | Orchestrator" },
     { id: "gateway", label: "01 | Gateway" },
-    { id: "rag", label: "RAG (pgvector)" },
+    { id: "rag", label: "RAG" },
     { id: "sql", label: "SQL Analyst" },
     { id: "eda", label: "Python EDA" },
     { id: "web", label: "Web Search" },
+    { id: "ops", label: "04 | Ops Engine" },
   ];
 
   return (
     <main className="min-h-screen bg-[#070b14] text-slate-100 p-6 md:p-10">
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="max-w-5xl mx-auto space-y-6">
         {/* Header */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-5">
-          <div>
+        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-5">
+          <div className="shrink-0">
             <h1 className="text-2xl font-bold tracking-tight text-white">Nuralyf Studio</h1>
             <p className="text-sm text-slate-400">
               05 | Unified Multi-Agent Workspace · Serverless AI Ecosystem
             </p>
           </div>
-          <nav className="flex flex-wrap gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800">
+          <nav className="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800 overflow-x-auto">
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -113,7 +166,7 @@ export default function NuralyfStudio() {
                   setResult(null);
                   setError(null);
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-medium transition ${
                   mode === t.id
                     ? "bg-blue-600 text-white shadow"
                     : "text-slate-400 hover:text-slate-200"
@@ -125,117 +178,261 @@ export default function NuralyfStudio() {
           </nav>
         </header>
 
-        {/* Form Ingest khusus mode RAG */}
-        {mode === "rag" && (
-          <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-slate-200">
-              1. Tambah Dokumen ke Knowledge Base (Neon pgvector)
-            </h2>
-            <input
-              value={docTitle}
-              onChange={(e) => setDocTitle(e.target.value)}
-              placeholder="Judul dokumen (misal: Arsitektur Nuralyf AI)"
-              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
-            />
-            <textarea
-              value={docContent}
-              onChange={(e) => setDocContent(e.target.value)}
-              rows={3}
-              placeholder="Tempel isi teks dokumen yang ingin di-embed..."
-              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
-            />
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-emerald-400">{ingestMsg}</span>
-              <button
-                onClick={handleIngest}
-                disabled={loading || !docTitle.trim() || !docContent.trim()}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold transition"
-              >
-                Simpan ke pgvector
-              </button>
-            </div>
-          </section>
-        )}
+        {/* --- MODE OPS ENGINE (FASE 3) --- */}
+        {mode === "ops" ? (
+          <div className="space-y-6">
+            {/* Ringkasan Telemetri */}
+            <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+                <p className="text-xs text-slate-400">Total Eksekusi</p>
+                <p className="text-2xl font-bold text-white mt-1">
+                  {opsData?.summary?.total_runs ?? "—"}
+                </p>
+              </div>
+              <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+                <p className="text-xs text-slate-400">Rata-rata Latensi</p>
+                <p className="text-2xl font-bold text-cyan-400 mt-1">
+                  {opsData?.summary?.avg_latency_ms
+                    ? `${opsData.summary.avg_latency_ms} ms`
+                    : "—"}
+                </p>
+              </div>
+              <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+                <p className="text-xs text-slate-400">Quality Gate Lulus</p>
+                <p className="text-2xl font-bold text-emerald-400 mt-1">
+                  {opsData?.summary?.passed_count ?? "—"} / {opsData?.summary?.total_runs ?? "—"}
+                </p>
+              </div>
+            </section>
 
-        {/* Form CSV khusus mode Python EDA */}
-        {mode === "eda" && (
-          <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-slate-200">
-              Data CSV untuk Analisis (Python EDA)
-            </h2>
-            <textarea
-              value={csvData}
-              onChange={(e) => setCsvData(e.target.value)}
-              rows={5}
-              placeholder="Tempel data CSV lengkap dengan header di baris pertama..."
-              className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-xs focus:outline-none focus:border-blue-500"
-            />
-          </section>
-        )}
+            {/* Form LLM-as-a-Judge */}
+            <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-200">
+                  LLM-as-a-Judge (Auto Scoring 0–10)
+                </h2>
+                <button
+                  onClick={fetchOpsLogs}
+                  disabled={loading}
+                  className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition"
+                >
+                  Refresh Logs
+                </button>
+              </div>
+              <input
+                value={evalInput}
+                onChange={(e) => setEvalInput(e.target.value)}
+                placeholder="Pertanyaan / Input awal..."
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+              />
+              <textarea
+                value={evalOutput}
+                onChange={(e) => setEvalOutput(e.target.value)}
+                rows={3}
+                placeholder="Tempel jawaban AI yang ingin dievaluasi..."
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm focus:outline-none focus:border-blue-500"
+              />
+              <div className="flex justify-end">
+                <button
+                  onClick={handleEvaluate}
+                  disabled={loading || !evalInput.trim() || !evalOutput.trim()}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold transition"
+                >
+                  {loading ? "Menilai..." : "Evaluasi Jawaban"}
+                </button>
+              </div>
 
-        {/* Input Utama */}
-        <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <label className="text-sm font-medium text-slate-300">
-              {mode === "orchestrator" && "Masukkan Tugas (Supervisor akan memilih divisi otomatis)"}
-              {mode === "gateway" && "Masukkan Prompt ke Gateway Router"}
-              {mode === "rag" && "2. Tanya Jawab Berbasis Dokumen (RAG Query)"}
-              {mode === "sql" && "Tanyakan Data dengan Bahasa Natural (Read-Only SQL)"}
-              {mode === "eda" && "Pertanyaan Analisis Data (Python EDA)"}
-              {mode === "web" && "Cari Informasi Terkini di Web (Gemini Grounding)"}
-            </label>
-            {mode === "gateway" && (
-              <select
-                value={gatewayTier}
-                onChange={(e) => setGatewayTier(e.target.value)}
-                className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200"
-              >
-                <option value="fast">fast (Groq)</option>
-                <option value="reasoning">reasoning (Gemini)</option>
-              </select>
+              {evalResult && (
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 text-sm">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="px-2.5 py-1 rounded-full bg-indigo-500/20 text-indigo-300 font-semibold">
+                      Skor: {evalResult.score} / 10
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-full font-semibold ${
+                        evalResult.verdict === "PASS"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-amber-500/20 text-amber-300"
+                      }`}
+                    >
+                      {evalResult.verdict}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">
+                      {evalResult.latency_ms} ms
+                    </span>
+                  </div>
+                  <p className="text-slate-200">{evalResult.reasoning}</p>
+                </div>
+              )}
+            </section>
+
+            {/* Tabel Riwayat Log */}
+            <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3 overflow-x-auto">
+              <h2 className="text-sm font-semibold text-slate-200">
+                Riwayat Telemetri Terbaru (workflow_logs)
+              </h2>
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-400">
+                    <th className="py-2 pr-3">ID</th>
+                    <th className="py-2 pr-3">Modul</th>
+                    <th className="py-2 pr-3">Input</th>
+                    <th className="py-2 pr-3">Divisi</th>
+                    <th className="py-2 pr-3">Latensi</th>
+                    <th className="py-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {opsData?.logs?.map((log) => (
+                    <tr key={log.id} className="text-slate-200">
+                      <td className="py-2 pr-3 text-slate-400">#{log.id}</td>
+                      <td className="py-2 pr-3 whitespace-nowrap">{log.module}</td>
+                      <td className="py-2 pr-3 max-w-xs truncate">{log.input_text}</td>
+                      <td className="py-2 pr-3 whitespace-nowrap text-slate-400">
+                        {log.division}
+                      </td>
+                      <td className="py-2 pr-3 whitespace-nowrap font-mono text-cyan-300">
+                        {log.latency_ms} ms
+                      </td>
+                      <td className="py-2 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            log.quality_passed
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-red-500/20 text-red-300"
+                          }`}
+                        >
+                          {log.quality_passed ? "PASS" : "FAIL"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {!opsData?.logs?.length && (
+                    <tr>
+                      <td colSpan={6} className="py-4 text-center text-slate-500">
+                        {loading ? "Memuat log..." : "Belum ada data log."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </section>
+          </div>
+        ) : (
+          <>
+            {/* Form Ingest khusus mode RAG */}
+            {mode === "rag" && (
+              <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-slate-200">
+                  1. Tambah Dokumen ke Knowledge Base (Neon pgvector)
+                </h2>
+                <input
+                  value={docTitle}
+                  onChange={(e) => setDocTitle(e.target.value)}
+                  placeholder="Judul dokumen (misal: Arsitektur Nuralyf AI)"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+                />
+                <textarea
+                  value={docContent}
+                  onChange={(e) => setDocContent(e.target.value)}
+                  rows={3}
+                  placeholder="Tempel isi teks dokumen yang ingin di-embed..."
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+                />
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-emerald-400">{ingestMsg}</span>
+                  <button
+                    onClick={handleIngest}
+                    disabled={loading || !docTitle.trim() || !docContent.trim()}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold transition"
+                  >
+                    Simpan ke pgvector
+                  </button>
+                </div>
+              </section>
             )}
-          </div>
 
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            rows={4}
-            placeholder={
-              mode === "orchestrator"
-                ? "Contoh: Buatkan unit test Pytest untuk fungsi pembagian angka..."
-                : mode === "rag"
-                ? "Contoh: Apa saja 6 modul inti dalam arsitektur Nuralyf?"
-                : mode === "sql"
-                ? "Contoh: Tampilkan 5 log workflow terbaru beserta latensinya"
-                : mode === "eda"
-                ? "Contoh: Produk mana yang paling menguntungkan dan bagaimana distribusinya?"
-                : mode === "web"
-                ? "Contoh: Apa perkembangan terbaru Next.js di tahun 2026?"
-                : "Tulis prompt Anda di sini..."
-            }
-            className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm focus:outline-none focus:border-blue-500"
-          />
+            {/* Form CSV khusus mode Python EDA */}
+            {mode === "eda" && (
+              <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-slate-200">
+                  Data CSV untuk Analisis (Python EDA)
+                </h2>
+                <textarea
+                  value={csvData}
+                  onChange={(e) => setCsvData(e.target.value)}
+                  rows={5}
+                  placeholder="Tempel data CSV lengkap dengan header di baris pertama..."
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-xs focus:outline-none focus:border-blue-500"
+                />
+              </section>
+            )}
 
-          <div className="flex justify-end">
-            <button
-              onClick={handleRun}
-              disabled={loading || !input.trim()}
-              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-semibold transition"
-            >
-              {loading
-                ? "Memproses..."
-                : mode === "rag"
-                ? "Cari & Jawab"
-                : mode === "sql"
-                ? "Jalankan SQL"
-                : mode === "eda"
-                ? "Analisis Data"
-                : mode === "web"
-                ? "Cari di Web"
-                : "Jalankan Workflow"}
-            </button>
-          </div>
-        </section>
+            {/* Input Utama */}
+            <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-sm font-medium text-slate-300">
+                  {mode === "orchestrator" && "Masukkan Tugas (Supervisor akan memilih divisi otomatis)"}
+                  {mode === "gateway" && "Masukkan Prompt ke Gateway Router"}
+                  {mode === "rag" && "2. Tanya Jawab Berbasis Dokumen (RAG Query)"}
+                  {mode === "sql" && "Tanyakan Data dengan Bahasa Natural (Read-Only SQL)"}
+                  {mode === "eda" && "Pertanyaan Analisis Data (Python EDA)"}
+                  {mode === "web" && "Cari Informasi Terkini di Web (Gemini Grounding)"}
+                </label>
+                {mode === "gateway" && (
+                  <select
+                    value={gatewayTier}
+                    onChange={(e) => setGatewayTier(e.target.value)}
+                    className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200"
+                  >
+                    <option value="fast">fast (Groq)</option>
+                    <option value="general">general (Gemini)</option>
+                  </select>
+                )}
+              </div>
+
+              <textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                rows={4}
+                placeholder={
+                  mode === "orchestrator"
+                    ? "Contoh: Buatkan unit test Pytest untuk fungsi pembagian angka..."
+                    : mode === "rag"
+                    ? "Contoh: Apa saja 6 modul inti dalam arsitektur Nuralyf?"
+                    : mode === "sql"
+                    ? "Contoh: Tampilkan 5 log workflow terbaru beserta latensinya"
+                    : mode === "eda"
+                    ? "Contoh: Produk mana yang paling menguntungkan dan bagaimana distribusinya?"
+                    : mode === "web"
+                    ? "Contoh: Apa perkembangan terbaru Next.js di tahun 2026?"
+                    : "Tulis prompt Anda di sini..."
+                }
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm focus:outline-none focus:border-blue-500"
+              />
+
+              <div className="flex justify-end">
+                <button
+                  onClick={handleRun}
+                  disabled={loading || !input.trim()}
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-semibold transition"
+                >
+                  {loading
+                    ? "Memproses..."
+                    : mode === "rag"
+                    ? "Cari & Jawab"
+                    : mode === "sql"
+                    ? "Jalankan SQL"
+                    : mode === "eda"
+                    ? "Analisis Data"
+                    : mode === "web"
+                    ? "Cari di Web"
+                    : "Jalankan Workflow"}
+                </button>
+              </div>
+            </section>
+          </>
+        )}
 
         {/* Error Box */}
         {error && (
@@ -245,7 +442,7 @@ export default function NuralyfStudio() {
         )}
 
         {/* Result Box */}
-        {result && (
+        {mode !== "ops" && result && (
           <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap gap-2 text-xs">
               {result.selected_division && (
