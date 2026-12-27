@@ -14,28 +14,75 @@ load_dotenv()
 app = FastAPI(
     title="Nuralyf Gateway",
     description="01 | Smart Router, Semantic Cache (Upstash Redis) & Security Gate",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 # --- Konfigurasi Model ---
 GROQ_MODEL = "openai/gpt-oss-120b"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-# --- Inisialisasi Klien (Serverless-Friendly) ---
+
+# --- API Key Pool (Rotasi Otomatis jika 429 / Quota Habis) ---
+def _load_keys(plural_env: str, single_env: str) -> list[str]:
+    raw = os.getenv(plural_env, "")
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+    single = os.getenv(single_env, "").strip()
+    if single and single not in keys:
+        keys.append(single)
+    return keys
+
+
+GROQ_KEYS = _load_keys("GROQ_API_KEYS", "GROQ_API_KEY")
+GEMINI_KEYS = _load_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+
+groq_clients = [Groq(api_key=k) for k in GROQ_KEYS]
+gemini_clients = [genai.Client(api_key=k) for k in GEMINI_KEYS]
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return any(code in msg for code in ("429", "RESOURCE_EXHAUSTED", "QUOTA", "RATE_LIMIT"))
+
+
+def run_with_groq_pool(fn):
+    if not groq_clients:
+        raise RuntimeError("Tidak ada GROQ_API_KEY / GROQ_API_KEYS yang aktif.")
+    last_err = None
+    for idx, client in enumerate(groq_clients):
+        try:
+            return fn(client)
+        except Exception as exc:
+            last_err = exc
+            if _is_quota_error(exc) and idx < len(groq_clients) - 1:
+                print(f"[Groq Pool] Key #{idx + 1} limit, mencoba key berikutnya...")
+                continue
+            raise
+    raise last_err
+
+
+def run_with_gemini_pool(fn):
+    if not gemini_clients:
+        raise RuntimeError("Tidak ada GEMINI_API_KEY / GEMINI_API_KEYS yang aktif.")
+    last_err = None
+    for idx, client in enumerate(gemini_clients):
+        try:
+            return fn(client)
+        except Exception as exc:
+            last_err = exc
+            if _is_quota_error(exc) and idx < len(gemini_clients) - 1:
+                print(f"[Gemini Pool] Key #{idx + 1} limit, mencoba key berikutnya...")
+                continue
+            raise
+    raise last_err
+
+
+# --- Inisialisasi Redis (Serverless-Friendly) ---
 redis_client: Optional[Redis] = None
 if os.getenv("UPSTASH_REDIS_REST_URL") and os.getenv("UPSTASH_REDIS_REST_TOKEN"):
     redis_client = Redis(
         url=os.getenv("UPSTASH_REDIS_REST_URL"),
         token=os.getenv("UPSTASH_REDIS_REST_TOKEN"),
     )
-
-gemini_client: Optional[genai.Client] = None
-if os.getenv("GEMINI_API_KEY"):
-    gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-
-groq_client: Optional[Groq] = None
-if os.getenv("GROQ_API_KEY"):
-    groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
 
 # --- Skema Request & Response ---
@@ -91,10 +138,14 @@ async def health_check():
         "status": "ok",
         "module": "01 | Nuralyf Gateway",
         "redis_connected": redis_client is not None,
-        "gemini_ready": gemini_client is not None,
+        "gemini_ready": len(gemini_clients) > 0,
         "gemini_model": GEMINI_MODEL,
-        "groq_ready": groq_client is not None,
+        "groq_ready": len(groq_clients) > 0,
         "groq_model": GROQ_MODEL,
+        "key_pool": {
+            "groq_keys_loaded": len(groq_clients),
+            "gemini_keys_loaded": len(gemini_clients),
+        },
     }
 
 
@@ -136,46 +187,57 @@ async def route_prompt(
                 latency_ms=round(elapsed, 2),
             )
 
-    # 4. Dynamic LLM Router (Groq untuk cepat/reasoning, Gemini untuk umum)
+    # 4. Dynamic LLM Router dengan Key Pool & Auto-Fallback antar Provider
     answer = ""
     provider_used = ""
     model_used = ""
 
-    try:
-        if payload.task_type == "fast" and groq_client is not None:
-            completion = groq_client.chat.completions.create(
+    def _call_groq():
+        completion = run_with_groq_pool(
+            lambda client: client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=[{"role": "user", "content": payload.prompt}],
                 max_tokens=1024,
             )
-            answer = completion.choices[0].message.content or ""
-            provider_used = "groq"
-            model_used = GROQ_MODEL
+        )
+        return completion.choices[0].message.content or "", "groq", GROQ_MODEL
 
-        elif gemini_client is not None:
-            res = gemini_client.models.generate_content(
+    def _call_gemini():
+        res = run_with_gemini_pool(
+            lambda client: client.models.generate_content(
                 model=GEMINI_MODEL,
                 contents=payload.prompt,
             )
-            answer = res.text or ""
-            provider_used = "google-genai"
-            model_used = GEMINI_MODEL
+        )
+        return res.text or "", "google-genai", GEMINI_MODEL
 
-        elif groq_client is not None:
-            # Fallback otomatis ke Groq jika Gemini belum dikonfigurasi
-            completion = groq_client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[{"role": "user", "content": payload.prompt}],
-                max_tokens=1024,
-            )
-            answer = completion.choices[0].message.content or ""
-            provider_used = "groq"
-            model_used = GROQ_MODEL
+    if not groq_clients and not gemini_clients:
+        raise HTTPException(
+            status_code=503,
+            detail="Tidak ada API key LLM yang dikonfigurasi (GEMINI_API_KEYS / GROQ_API_KEYS).",
+        )
+
+    try:
+        if payload.task_type == "fast" and groq_clients:
+            try:
+                answer, provider_used, model_used = _call_groq()
+            except Exception as groq_exc:
+                if not gemini_clients:
+                    raise
+                print(f"[Gateway Fallback] Semua Groq key gagal ({groq_exc}), beralih ke Gemini...")
+                answer, provider_used, model_used = _call_gemini()
+
+        elif gemini_clients:
+            try:
+                answer, provider_used, model_used = _call_gemini()
+            except Exception as gem_exc:
+                if not groq_clients:
+                    raise
+                print(f"[Gateway Fallback] Semua Gemini key gagal ({gem_exc}), beralih ke Groq...")
+                answer, provider_used, model_used = _call_groq()
+
         else:
-            raise HTTPException(
-                status_code=503,
-                detail="Tidak ada API key LLM yang dikonfigurasi (GEMINI_API_KEY / GROQ_API_KEY).",
-            )
+            answer, provider_used, model_used = _call_groq()
 
     except HTTPException:
         raise

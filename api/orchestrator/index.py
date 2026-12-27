@@ -31,44 +31,110 @@ load_dotenv()
 app = FastAPI(
     title="Nuralyf Orchestrator",
     description="03 | LangGraph Hierarchical Supervisor & Quality Gate Controller",
-    version="1.2.0",
+    version="1.3.0",
 )
 
 GROQ_MODEL = "openai/gpt-oss-120b"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-groq_client = Groq(api_key=os.getenv("GROQ_API_KEY")) if os.getenv("GROQ_API_KEY") else None
-gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY")) if os.getenv("GEMINI_API_KEY") else None
+
+# --- API Key Pool (Rotasi Otomatis jika 429 / Quota Habis) ---
+def _load_keys(plural_env: str, single_env: str) -> list[str]:
+    raw = os.getenv(plural_env, "")
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+    single = os.getenv(single_env, "").strip()
+    if single and single not in keys:
+        keys.append(single)
+    return keys
+
+
+GROQ_KEYS = _load_keys("GROQ_API_KEYS", "GROQ_API_KEY")
+GEMINI_KEYS = _load_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+
+groq_clients = [Groq(api_key=k) for k in GROQ_KEYS]
+gemini_clients = [genai.Client(api_key=k) for k in GEMINI_KEYS]
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return any(code in msg for code in ("429", "RESOURCE_EXHAUSTED", "QUOTA", "RATE_LIMIT"))
+
+
+def run_with_groq_pool(fn):
+    if not groq_clients:
+        raise RuntimeError("Tidak ada GROQ_API_KEY / GROQ_API_KEYS yang aktif.")
+    last_err = None
+    for idx, client in enumerate(groq_clients):
+        try:
+            return fn(client)
+        except Exception as exc:
+            last_err = exc
+            if _is_quota_error(exc) and idx < len(groq_clients) - 1:
+                print(f"[Groq Pool] Key #{idx + 1} limit, mencoba key berikutnya...")
+                continue
+            raise
+    raise last_err
+
+
+def run_with_gemini_pool(fn):
+    if not gemini_clients:
+        raise RuntimeError("Tidak ada GEMINI_API_KEY / GEMINI_API_KEYS yang aktif.")
+    last_err = None
+    for idx, client in enumerate(gemini_clients):
+        try:
+            return fn(client)
+        except Exception as exc:
+            last_err = exc
+            if _is_quota_error(exc) and idx < len(gemini_clients) - 1:
+                print(f"[Gemini Pool] Key #{idx + 1} limit, mencoba key berikutnya...")
+                continue
+            raise
+    raise last_err
 
 
 # --- Helper LLM & Embedding ---
 def call_llm(prompt: str, system: str = "") -> str:
     full_prompt = f"{system}\n\n{prompt}".strip() if system else prompt
-    if groq_client is not None:
-        res = groq_client.chat.completions.create(
-            model=GROQ_MODEL,
-            messages=[
-                {"role": "system", "content": system or "You are a helpful AI Engineer assistant."},
-                {"role": "user", "content": prompt},
-            ],
-            max_tokens=1024,
+    if groq_clients:
+        try:
+            res = run_with_groq_pool(
+                lambda client: client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[
+                        {"role": "system", "content": system or "You are a helpful AI Engineer assistant."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    max_tokens=1024,
+                )
+            )
+            return res.choices[0].message.content or ""
+        except Exception as groq_exc:
+            if not gemini_clients:
+                raise
+            print(f"[LLM Fallback] Semua Groq key gagal ({groq_exc}), beralih ke Gemini...")
+
+    if gemini_clients:
+        res = run_with_gemini_pool(
+            lambda client: client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=full_prompt,
+            )
         )
-        return res.choices[0].message.content or ""
-    if gemini_client is not None:
-        res = gemini_client.models.generate_content(model=GEMINI_MODEL, contents=full_prompt)
         return res.text or ""
-    raise RuntimeError("Tidak ada API key LLM yang aktif (GROQ_API_KEY / GEMINI_API_KEY).")
+
+    raise RuntimeError("Tidak ada API key LLM yang aktif (GROQ_API_KEYS / GEMINI_API_KEYS).")
 
 
 def embed_text(text: str) -> list[float]:
-    if gemini_client is None:
-        raise RuntimeError("GEMINI_API_KEY diperlukan untuk embedding RAG.")
-    res = gemini_client.models.embed_content(
-        model="gemini-embedding-001",
-        contents=text,
-        config={"output_dimensionality": 768},
+    return run_with_gemini_pool(
+        lambda client: list(
+            client.models.embed_content(
+                model="gemini-embedding-001",
+                contents=text,
+                config={"output_dimensionality": 768},
+            ).embeddings[0].values
+        )
     )
-    return list(res.embeddings[0].values)
 
 
 # --- Skema Request & Response (Pydantic) ---
@@ -184,6 +250,10 @@ async def health_check():
         "engine": "LangGraph",
         "divisions": list(SKILL_MAP.keys()),
         "phase2_routes": ["rag/ingest", "rag/query", "sql/query", "eda/analyze", "web/search"],
+        "key_pool": {
+            "groq_keys_loaded": len(groq_clients),
+            "gemini_keys_loaded": len(gemini_clients),
+        },
     }
 
 
@@ -365,20 +435,19 @@ async def eda_analyze(payload: EdaRequest):
         raise HTTPException(status_code=500, detail=f"Python EDA error: {str(exc)}")
 
 
-# --- Fase 2: Web Researcher Agent (Gemini Google Search Grounding) ---
+# --- Fase 2: Web Researcher Agent (Gemini Google Search Grounding + Key Rotation) ---
 @app.post("/api/orchestrator/web/search")
 async def web_search(payload: WebSearchRequest):
     start = time.perf_counter()
     try:
-        if gemini_client is None:
-            raise RuntimeError("GEMINI_API_KEY diperlukan untuk Web Search grounding.")
-
-        res = gemini_client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=f"Cari informasi terbaru dan jawab secara ringkas dalam bahasa Indonesia: {payload.query}",
-            config=types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())]
-            ),
+        res = run_with_gemini_pool(
+            lambda client: client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=f"Cari informasi terbaru dan jawab secara ringkas dalam bahasa Indonesia: {payload.query}",
+                config=types.GenerateContentConfig(
+                    tools=[types.Tool(google_search=types.GoogleSearch())]
+                ),
+            )
         )
         answer = res.text or "Tidak ada jawaban yang dihasilkan."
         elapsed = round((time.perf_counter() - start) * 1000, 2)
