@@ -1,4 +1,7 @@
+import csv
+import io
 import os
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -9,6 +12,7 @@ from dotenv import load_dotenv
 from langgraph.graph import StateGraph, END
 from groq import Groq
 from google import genai
+from google.genai import types
 
 # Amankan import path untuk lingkungan Serverless Vercel
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -27,7 +31,7 @@ load_dotenv()
 app = FastAPI(
     title="Nuralyf Orchestrator",
     description="03 | LangGraph Hierarchical Supervisor & Quality Gate Controller",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 GROQ_MODEL = "openai/gpt-oss-120b"
@@ -91,6 +95,16 @@ class RagRequest(BaseModel):
 
 class SqlRequest(BaseModel):
     question: str = Field(..., min_length=3, max_length=2000)
+
+class EdaRequest(BaseModel):
+    data: str = Field(..., min_length=3, max_length=20000)
+    question: str = Field(
+        default="Berikan ringkasan statistik dan insight utama dari data ini.",
+        max_length=1000,
+    )
+
+class WebSearchRequest(BaseModel):
+    query: str = Field(..., min_length=3, max_length=2000)
 
 
 # --- LangGraph State ---
@@ -169,7 +183,7 @@ async def health_check():
         "module": "03 | Nuralyf Orchestrator",
         "engine": "LangGraph",
         "divisions": list(SKILL_MAP.keys()),
-        "phase2_routes": ["rag/ingest", "rag/query", "sql/query"],
+        "phase2_routes": ["rag/ingest", "rag/query", "sql/query", "eda/analyze", "web/search"],
     }
 
 
@@ -291,3 +305,106 @@ async def sql_query(payload: SqlRequest):
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"SQL Analyst error: {str(exc)}")
+
+
+# --- Fase 2: Python EDA Agent (Ringan, tanpa pandas/numpy) ---
+@app.post("/api/orchestrator/eda/analyze")
+async def eda_analyze(payload: EdaRequest):
+    start = time.perf_counter()
+    try:
+        reader = csv.DictReader(io.StringIO(payload.data.strip()))
+        rows = list(reader)
+        if not rows:
+            raise ValueError("Format data CSV tidak valid atau kosong. Sertakan header kolom di baris pertama.")
+
+        numeric_stats = {}
+        for col in reader.fieldnames or []:
+            values = []
+            for row in rows:
+                raw_val = (row.get(col) or "").strip()
+                try:
+                    values.append(float(raw_val))
+                except ValueError:
+                    continue
+            if values:
+                numeric_stats[col] = {
+                    "count": len(values),
+                    "mean": round(statistics.mean(values), 4),
+                    "median": round(statistics.median(values), 4),
+                    "min": round(min(values), 4),
+                    "max": round(max(values), 4),
+                    "stdev": round(statistics.stdev(values), 4) if len(values) > 1 else 0.0,
+                }
+
+        prompt = (
+            f"Data CSV memiliki {len(rows)} baris dan kolom: {reader.fieldnames}.\n"
+            f"Statistik deskriptif numerik: {numeric_stats}\n"
+            f"Sampel 3 baris pertama: {rows[:3]}\n\n"
+            f"Permintaan pengguna: {payload.question}\n"
+            "Berikan analisis EDA yang ringkas, terstruktur, dan mudah dibaca dalam bahasa Indonesia."
+        )
+        analysis = call_llm(prompt, system="Kamu adalah Python EDA Agent yang teliti dan ringkas.")
+        elapsed = round((time.perf_counter() - start) * 1000, 2)
+
+        log_workflow(
+            module="03 | Orchestrator (EDA)",
+            input_text=payload.question,
+            output_text=analysis,
+            latency_ms=elapsed,
+            division="data_research",
+            quality_passed=bool(analysis),
+        )
+        return {
+            "row_count": len(rows),
+            "columns": reader.fieldnames,
+            "stats": numeric_stats,
+            "analysis": analysis,
+            "latency_ms": elapsed,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Python EDA error: {str(exc)}")
+
+
+# --- Fase 2: Web Researcher Agent (Gemini Google Search Grounding) ---
+@app.post("/api/orchestrator/web/search")
+async def web_search(payload: WebSearchRequest):
+    start = time.perf_counter()
+    try:
+        if gemini_client is None:
+            raise RuntimeError("GEMINI_API_KEY diperlukan untuk Web Search grounding.")
+
+        res = gemini_client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=f"Cari informasi terbaru dan jawab secara ringkas dalam bahasa Indonesia: {payload.query}",
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())]
+            ),
+        )
+        answer = res.text or "Tidak ada jawaban yang dihasilkan."
+        elapsed = round((time.perf_counter() - start) * 1000, 2)
+
+        sources = []
+        candidates = getattr(res, "candidates", None) or []
+        if candidates:
+            gm = getattr(candidates[0], "grounding_metadata", None)
+            chunks = getattr(gm, "grounding_chunks", None) or []
+            for ch in chunks[:5]:
+                web = getattr(ch, "web", None)
+                if web and getattr(web, "uri", None):
+                    sources.append({"title": getattr(web, "title", web.uri), "uri": web.uri})
+
+        log_workflow(
+            module="03 | Orchestrator (Web)",
+            input_text=payload.query,
+            output_text=answer,
+            latency_ms=elapsed,
+            division="data_research",
+            quality_passed=bool(answer),
+        )
+        return {
+            "answer": answer,
+            "sources": sources,
+            "latency_ms": elapsed,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Web Search error: {str(exc)}")

@@ -2,13 +2,16 @@
 
 import { useState } from "react";
 
-type Mode = "orchestrator" | "gateway" | "rag" | "sql";
+type Mode = "orchestrator" | "gateway" | "rag" | "sql" | "eda" | "web";
 
 export default function NuralyfStudio() {
   const [mode, setMode] = useState<Mode>("orchestrator");
   const [input, setInput] = useState("");
   const [docTitle, setDocTitle] = useState("");
   const [docContent, setDocContent] = useState("");
+  const [csvData, setCsvData] = useState(
+    "produk,penjualan,harga\nA,120,50000\nB,85,75000\nC,200,30000\nD,60,120000"
+  );
   const [gatewayTier, setGatewayTier] = useState("fast");
   const [loading, setLoading] = useState(false);
   const [ingestMsg, setIngestMsg] = useState<string | null>(null);
@@ -34,6 +37,12 @@ export default function NuralyfStudio() {
       } else if (mode === "sql") {
         url = "/api/orchestrator/sql/query";
         body = { question: input };
+      } else if (mode === "eda") {
+        url = "/api/orchestrator/eda/analyze";
+        body = { data: csvData, question: input };
+      } else if (mode === "web") {
+        url = "/api/orchestrator/web/search";
+        body = { query: input };
       }
 
       const res = await fetch(url, {
@@ -80,6 +89,8 @@ export default function NuralyfStudio() {
     { id: "gateway", label: "01 | Gateway" },
     { id: "rag", label: "RAG (pgvector)" },
     { id: "sql", label: "SQL Analyst" },
+    { id: "eda", label: "Python EDA" },
+    { id: "web", label: "Web Search" },
   ];
 
   return (
@@ -146,6 +157,22 @@ export default function NuralyfStudio() {
           </section>
         )}
 
+        {/* Form CSV khusus mode Python EDA */}
+        {mode === "eda" && (
+          <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-200">
+              Data CSV untuk Analisis (Python EDA)
+            </h2>
+            <textarea
+              value={csvData}
+              onChange={(e) => setCsvData(e.target.value)}
+              rows={5}
+              placeholder="Tempel data CSV lengkap dengan header di baris pertama..."
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-xs focus:outline-none focus:border-blue-500"
+            />
+          </section>
+        )}
+
         {/* Input Utama */}
         <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
@@ -154,6 +181,8 @@ export default function NuralyfStudio() {
               {mode === "gateway" && "Masukkan Prompt ke Gateway Router"}
               {mode === "rag" && "2. Tanya Jawab Berbasis Dokumen (RAG Query)"}
               {mode === "sql" && "Tanyakan Data dengan Bahasa Natural (Read-Only SQL)"}
+              {mode === "eda" && "Pertanyaan Analisis Data (Python EDA)"}
+              {mode === "web" && "Cari Informasi Terkini di Web (Gemini Grounding)"}
             </label>
             {mode === "gateway" && (
               <select
@@ -178,6 +207,10 @@ export default function NuralyfStudio() {
                 ? "Contoh: Apa saja 6 modul inti dalam arsitektur Nuralyf?"
                 : mode === "sql"
                 ? "Contoh: Tampilkan 5 log workflow terbaru beserta latensinya"
+                : mode === "eda"
+                ? "Contoh: Produk mana yang paling menguntungkan dan bagaimana distribusinya?"
+                : mode === "web"
+                ? "Contoh: Apa perkembangan terbaru Next.js di tahun 2026?"
                 : "Tulis prompt Anda di sini..."
             }
             className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm focus:outline-none focus:border-blue-500"
@@ -189,7 +222,17 @@ export default function NuralyfStudio() {
               disabled={loading || !input.trim()}
               className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-semibold transition"
             >
-              {loading ? "Memproses..." : mode === "rag" ? "Cari & Jawab" : mode === "sql" ? "Jalankan SQL" : "Jalankan Workflow"}
+              {loading
+                ? "Memproses..."
+                : mode === "rag"
+                ? "Cari & Jawab"
+                : mode === "sql"
+                ? "Jalankan SQL"
+                : mode === "eda"
+                ? "Analisis Data"
+                : mode === "web"
+                ? "Cari di Web"
+                : "Jalankan Workflow"}
             </button>
           </div>
         </section>
@@ -238,8 +281,14 @@ export default function NuralyfStudio() {
               </pre>
             )}
 
+            {mode === "eda" && result.stats && (
+              <pre className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-emerald-300 overflow-x-auto">
+                {JSON.stringify(result.stats, null, 2)}
+              </pre>
+            )}
+
             <div className="whitespace-pre-wrap text-sm text-slate-200 leading-relaxed">
-              {result.result || result.response || result.answer || result.summary}
+              {result.result || result.response || result.answer || result.summary || result.analysis}
             </div>
 
             {mode === "rag" && result.sources?.length > 0 && (
@@ -250,6 +299,23 @@ export default function NuralyfStudio() {
                     <span className="font-semibold text-slate-200">{s.title}</span>{" "}
                     <span className="text-slate-500">(similarity: {Number(s.similarity).toFixed(2)})</span>
                   </div>
+                ))}
+              </div>
+            )}
+
+            {mode === "web" && result.sources?.length > 0 && (
+              <div className="border-t border-slate-800 pt-3 space-y-1.5">
+                <p className="text-xs font-semibold text-slate-400">Sumber Web:</p>
+                {result.sources.map((s: any, idx: number) => (
+                  <a
+                    key={idx}
+                    href={s.uri}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block text-xs text-blue-400 hover:underline truncate"
+                  >
+                    {s.title || s.uri}
+                  </a>
                 ))}
               </div>
             )}
