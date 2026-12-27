@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 
-type Mode = "orchestrator" | "gateway" | "rag" | "sql" | "eda" | "web" | "ops";
+type Mode = "orchestrator" | "gateway" | "rag" | "sql" | "eda" | "web" | "ops" | "quant";
 
 export default function NuralyfStudio() {
   const [mode, setMode] = useState<Mode>("orchestrator");
@@ -18,11 +18,21 @@ export default function NuralyfStudio() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
 
-  // State khusus Ops Engine
+  // State Ops Engine
   const [opsData, setOpsData] = useState<{ summary: any; logs: any[] } | null>(null);
   const [evalInput, setEvalInput] = useState("");
   const [evalOutput, setEvalOutput] = useState("");
   const [evalResult, setEvalResult] = useState<any>(null);
+
+  // State Quant Engine (Live Portfolio & Risk Analyzer)
+  const [quantCsv, setQuantCsv] = useState(
+    "date,ALPHA,BETA,GAMMA\n2026-01-01,100,50,200\n2026-01-02,102,49,202\n2026-01-03,101,51,198\n2026-01-04,105,52,204\n2026-01-05,103,50,207\n2026-01-06,107,53,205\n2026-01-07,104,51,210\n2026-01-08,108,52,212\n2026-01-09,106,54,209\n2026-01-10,111,55,215"
+  );
+  const [quantHeadlines, setQuantHeadlines] = useState(
+    "Emiten teknologi mencatat lonjakan laba kuartal IV di atas ekspektasi pasar.\nTekanan inflasi global menahan sentimen sektor manufaktur bulan ini.\nDiversifikasi energi terbarukan dinilai memperkuat arus kas jangka panjang."
+  );
+  const [quantResult, setQuantResult] = useState<any>(null);
+  const [sentimentResult, setSentimentResult] = useState<any>(null);
 
   async function fetchOpsLogs() {
     setLoading(true);
@@ -40,9 +50,7 @@ export default function NuralyfStudio() {
   }
 
   useEffect(() => {
-    if (mode === "ops") {
-      fetchOpsLogs();
-    }
+    if (mode === "ops") fetchOpsLogs();
   }, [mode]);
 
   async function handleEvaluate() {
@@ -54,10 +62,7 @@ export default function NuralyfStudio() {
       const res = await fetch("/api/ops/evaluate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          input_text: evalInput,
-          output_text: evalOutput,
-        }),
+        body: JSON.stringify({ input_text: evalInput, output_text: evalOutput }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Gagal menjalankan LLM-as-a-Judge");
@@ -65,6 +70,48 @@ export default function NuralyfStudio() {
       fetchOpsLogs();
     } catch (err: any) {
       setError(err.message || "Gagal evaluasi jawaban");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleQuantAnalyze() {
+    if (!quantCsv.trim()) return;
+    setLoading(true);
+    setError(null);
+    setQuantResult(null);
+    try {
+      const res = await fetch("/api/quant/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: quantCsv, confidence_level: 0.95 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Gagal menganalisis portofolio");
+      setQuantResult(data);
+    } catch (err: any) {
+      setError(err.message || "Gagal menjalankan Quant Engine");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleQuantSentiment() {
+    if (!quantHeadlines.trim()) return;
+    setLoading(true);
+    setError(null);
+    setSentimentResult(null);
+    try {
+      const res = await fetch("/api/quant/sentiment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ headlines: quantHeadlines }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Gagal mengekstrak sentimen");
+      setSentimentResult(data);
+    } catch (err: any) {
+      setError(err.message || "Gagal menjalankan Sentiment Extractor");
     } finally {
       setLoading(false);
     }
@@ -137,19 +184,20 @@ export default function NuralyfStudio() {
   }
 
   const tabs: { id: Mode; label: string }[] = [
-    { id: "orchestrator", label: "03 | Orchestrator" },
-    { id: "gateway", label: "01 | Gateway" },
+    { id: "orchestrator", label: "Orchestrator" },
+    { id: "gateway", label: "Gateway" },
     { id: "rag", label: "RAG" },
-    { id: "sql", label: "SQL Analyst" },
-    { id: "eda", label: "Python EDA" },
-    { id: "web", label: "Web Search" },
-    { id: "ops", label: "04 | Ops Engine" },
+    { id: "sql", label: "SQL" },
+    { id: "eda", label: "EDA" },
+    { id: "web", label: "Web" },
+    { id: "ops", label: "Ops" },
+    { id: "quant", label: "Quant" },
   ];
 
   return (
     <main className="min-h-screen bg-[#070b14] text-slate-100 p-6 md:p-10">
-      <div className="max-w-5xl mx-auto space-y-6">
-        {/* Header */}
+      <div className="max-w-6xl mx-auto space-y-6">
+        {/* Header Rapi Tanpa Scrollbar */}
         <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-5">
           <div className="shrink-0">
             <h1 className="text-2xl font-bold tracking-tight text-white">Nuralyf Studio</h1>
@@ -157,7 +205,7 @@ export default function NuralyfStudio() {
               05 | Unified Multi-Agent Workspace · Serverless AI Ecosystem
             </p>
           </div>
-          <nav className="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800 overflow-x-auto">
+          <nav className="flex flex-wrap items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800">
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -178,10 +226,116 @@ export default function NuralyfStudio() {
           </nav>
         </header>
 
-        {/* --- MODE OPS ENGINE (FASE 3) --- */}
-        {mode === "ops" ? (
+        {/* --- MODE QUANT ENGINE (FASE 4 — LIVE) --- */}
+        {mode === "quant" ? (
           <div className="space-y-6">
-            {/* Ringkasan Telemetri */}
+            <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-200">
+                    06 | Live Portfolio Risk Analyzer (VaR / CVaR 95%)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Tempel CSV harga atau return harian bebas (header kolom di baris pertama).
+                  </p>
+                </div>
+                <button
+                  onClick={handleQuantAnalyze}
+                  disabled={loading || !quantCsv.trim()}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold transition shrink-0"
+                >
+                  {loading ? "Menghitung..." : "Analisis Risiko"}
+                </button>
+              </div>
+              <textarea
+                value={quantCsv}
+                onChange={(e) => setQuantCsv(e.target.value)}
+                rows={6}
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-xs focus:outline-none focus:border-blue-500"
+              />
+
+              {quantResult && (
+                <div className="space-y-4 pt-2">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2 pr-3">Strategi</th>
+                          <th className="py-2 pr-3">Ann. Return</th>
+                          <th className="py-2 pr-3">Volatility</th>
+                          <th className="py-2 pr-3">Sharpe</th>
+                          <th className="py-2 pr-3">Max DD</th>
+                          <th className="py-2 pr-3">VaR 95%</th>
+                          <th className="py-2">CVaR 95%</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {Object.entries(quantResult.strategies).map(([key, s]: any) => (
+                          <tr key={key} className="text-slate-200">
+                            <td className="py-2 pr-3 font-semibold capitalize">
+                              {key.replace("_", " ")}
+                            </td>
+                            <td className="py-2 pr-3 font-mono">{s.metrics.annualized_return_pct}%</td>
+                            <td className="py-2 pr-3 font-mono">{s.metrics.annualized_volatility_pct}%</td>
+                            <td className="py-2 pr-3 font-mono text-cyan-300">{s.metrics.sharpe_ratio}</td>
+                            <td className="py-2 pr-3 font-mono text-amber-300">{s.metrics.max_drawdown_pct}%</td>
+                            <td className="py-2 pr-3 font-mono">{s.metrics.var_95_pct}%</td>
+                            <td className="py-2 font-mono text-rose-300">{s.metrics.cvar_95_pct}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {quantResult.commentary && (
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 text-sm text-slate-200 leading-relaxed">
+                      {quantResult.commentary}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Financial Sentiment Extractor */}
+            <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-200">
+                  Financial Sentiment Extractor (-1.0 s/d 1.0)
+                </h2>
+                <button
+                  onClick={handleQuantSentiment}
+                  disabled={loading || !quantHeadlines.trim()}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold transition shrink-0"
+                >
+                  {loading ? "Menganalisis..." : "Ekstrak Sentimen"}
+                </button>
+              </div>
+              <textarea
+                value={quantHeadlines}
+                onChange={(e) => setQuantHeadlines(e.target.value)}
+                rows={3}
+                placeholder="Tempel 1 atau beberapa headline berita keuangan..."
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs focus:outline-none focus:border-blue-500"
+              />
+              {sentimentResult && (
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 text-sm">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="px-2.5 py-1 rounded-full bg-indigo-500/20 text-indigo-300 font-semibold">
+                      Skor Gabungan: {sentimentResult.overall_score}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+                      {sentimentResult.label}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">
+                      {sentimentResult.latency_ms} ms
+                    </span>
+                  </div>
+                  <p className="text-slate-200">{sentimentResult.summary}</p>
+                </div>
+              )}
+            </section>
+          </div>
+        ) : mode === "ops" ? (
+          <div className="space-y-6">
             <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
                 <p className="text-xs text-slate-400">Total Eksekusi</p>
@@ -205,7 +359,6 @@ export default function NuralyfStudio() {
               </div>
             </section>
 
-            {/* Form LLM-as-a-Judge */}
             <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-200">
@@ -241,7 +394,6 @@ export default function NuralyfStudio() {
                   {loading ? "Menilai..." : "Evaluasi Jawaban"}
                 </button>
               </div>
-
               {evalResult && (
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 text-sm">
                   <div className="flex items-center gap-2 text-xs">
@@ -266,7 +418,6 @@ export default function NuralyfStudio() {
               )}
             </section>
 
-            {/* Tabel Riwayat Log */}
             <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3 overflow-x-auto">
               <h2 className="text-sm font-semibold text-slate-200">
                 Riwayat Telemetri Terbaru (workflow_logs)
@@ -288,9 +439,7 @@ export default function NuralyfStudio() {
                       <td className="py-2 pr-3 text-slate-400">#{log.id}</td>
                       <td className="py-2 pr-3 whitespace-nowrap">{log.module}</td>
                       <td className="py-2 pr-3 max-w-xs truncate">{log.input_text}</td>
-                      <td className="py-2 pr-3 whitespace-nowrap text-slate-400">
-                        {log.division}
-                      </td>
+                      <td className="py-2 pr-3 whitespace-nowrap text-slate-400">{log.division}</td>
                       <td className="py-2 pr-3 whitespace-nowrap font-mono text-cyan-300">
                         {log.latency_ms} ms
                       </td>
@@ -320,7 +469,6 @@ export default function NuralyfStudio() {
           </div>
         ) : (
           <>
-            {/* Form Ingest khusus mode RAG */}
             {mode === "rag" && (
               <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
                 <h2 className="text-sm font-semibold text-slate-200">
@@ -352,7 +500,6 @@ export default function NuralyfStudio() {
               </section>
             )}
 
-            {/* Form CSV khusus mode Python EDA */}
             {mode === "eda" && (
               <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
                 <h2 className="text-sm font-semibold text-slate-200">
@@ -368,7 +515,6 @@ export default function NuralyfStudio() {
               </section>
             )}
 
-            {/* Input Utama */}
             <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <label className="text-sm font-medium text-slate-300">
@@ -434,15 +580,13 @@ export default function NuralyfStudio() {
           </>
         )}
 
-        {/* Error Box */}
         {error && (
           <div className="bg-red-950/60 border border-red-800/80 text-red-200 rounded-xl p-4 text-sm">
             Error: {error}
           </div>
         )}
 
-        {/* Result Box */}
-        {mode !== "ops" && result && (
+        {mode !== "ops" && mode !== "quant" && result && (
           <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap gap-2 text-xs">
               {result.selected_division && (
